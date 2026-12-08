@@ -323,6 +323,40 @@ async def test_streamable_http_mcp_mounted_in_fastapi_with_auth_and_shared_cache
                     )
                     assert rest_resp.status_code == 200
                     assert "cache_hit" in rest_resp.json()["timings_ms"]
+
+                # 5. Unconfigured Host header is rejected by MCP TransportSecuritySettings (421)
+                bad_host = await client.post(
+                    "/mcp/",
+                    json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+                    headers={**headers, "Host": "evil.example.com"},
+                )
+                assert bad_host.status_code == 421
+    finally:
+        extractor.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_mcp_allowed_hosts_permits_configured_private_hostname(tmp_path: Path) -> None:
+    """MCP_ALLOWED_HOSTS allows configured private hostnames while blocking others."""
+    cfg, engine, registry, extractor = _build_env(tmp_path)
+    cfg = cfg.model_copy(update={"mcp_allowed_hosts": "127.0.0.1:*,llm-search.tailnet.ts.net:*"})
+    app = create_app(settings=cfg, engine=engine, health_registry=registry)
+    try:
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="https://llm-search.tailnet.ts.net",
+            ) as client:
+                ok_resp = await client.post(
+                    "/mcp/",
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    headers={
+                        "X-API-Key": "mcp-secret-key",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                    },
+                )
+                assert ok_resp.status_code == 200
     finally:
         extractor.shutdown()
 

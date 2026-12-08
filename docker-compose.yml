@@ -1,0 +1,82 @@
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: llm-search-searxng
+    restart: unless-stopped
+    # Internal Docker network only — NEVER publish host ports for SearXNG.
+    expose:
+      - "8080"
+    volumes:
+      - /srv/data/llm-search/searxng:/etc/searxng:rw
+    networks:
+      - llm_search_net
+    cpus: 0.75
+    mem_limit: 1024m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  llm-search:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: llm-search-api
+    restart: unless-stopped
+    env_file:
+      - /srv/data/llm-search/config/.env
+    ports:
+      - "${LLM_SEARCH_BIND_IP:-127.0.0.1}:8000:8000"
+    volumes:
+      - /srv/data/llm-search/data:/srv/data/llm-search
+    depends_on:
+      searxng:
+        condition: service_healthy
+    networks:
+      - llm_search_net
+    cpus: 1.25
+    mem_limit: 1536m
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: llm-search-caddy
+    profiles: ["proxy"]
+    restart: unless-stopped
+    ports:
+      - "${CADDY_BIND_IP:-127.0.0.1}:8443:443"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /srv/data/llm-search/data/caddy:/data
+      - /srv/data/llm-search/config/caddy:/config
+    depends_on:
+      - llm-search
+    networks:
+      - llm_search_net
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  llm_search_net:
+    driver: bridge

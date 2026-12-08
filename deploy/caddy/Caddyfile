@@ -1,0 +1,18 @@
+# Private Caddy reverse proxy for LLM Search (REST + MCP Streamable HTTP).
+# Uses Caddy's internal CA (`tls internal`) for private hostnames (no public ACME).
+
+{$LLM_SEARCH_PRIVATE_HOST:localhost} {
+	tls internal
+
+	request_body {
+		max_size 2MB
+	}
+
+	reverse_proxy llm-search:8000 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 35s
+		}
+		flush_interval -1
+	}
+}

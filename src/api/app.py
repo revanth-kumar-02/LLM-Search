@@ -10,6 +10,7 @@ import structlog
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from mcp.server.transport_security import TransportSecuritySettings
 
 from src.api.auth import verify_api_key_constant_time
 from src.api.rate_limit import InMemoryRateLimiter
@@ -103,10 +104,27 @@ def create_app(
 
     mcp_service = SearchToolService(_get_mcp_backend)
     mcp_server = create_mcp_server(mcp_service)
+    raw_hosts = cfg.parsed_mcp_allowed_hosts or ["127.0.0.1:*", "localhost:*"]
+    allowed_hosts: list[str] = []
+    for h in raw_hosts:
+        if h not in allowed_hosts:
+            allowed_hosts.append(h)
+        if h.endswith(":*"):
+            bare = h[:-2]
+            if bare and bare not in allowed_hosts:
+                allowed_hosts.append(bare)
+    allowed_origins = [f"http://{h}" for h in allowed_hosts] + [
+        f"https://{h}" for h in allowed_hosts
+    ]
     mcp_http_app = mcp_server.streamable_http_app(
         streamable_http_path="/",
         json_response=True,
         stateless_http=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=allowed_hosts,
+            allowed_origins=allowed_origins,
+        ),
     )
 
     @asynccontextmanager

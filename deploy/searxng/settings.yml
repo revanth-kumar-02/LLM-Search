@@ -4,8 +4,10 @@
 use_default_settings: true
 
 server:
-  secret_key: "change-me-to-a-random-32-byte-hex-secret"
-  limiter: false
+  # Replace with a generated 32-byte hex secret (`openssl rand -hex 32`) on deployment.
+  secret_key: "REPLACE_WITH_GENERATED_SECRET_KEY"
+  # Keep limiter: true until internal-only Docker network isolation is verified.
+  limiter: true
   image_proxy: false
   method: "GET"
 

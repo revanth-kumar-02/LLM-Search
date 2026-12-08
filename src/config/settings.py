@@ -66,8 +66,12 @@ class Settings(BaseSettings):
     cache_ttl_docs_s: int = Field(default=86400, ge=1)
     cache_cleanup_interval_s: int = Field(default=600, ge=10)
 
-    # MCP stdio -> REST routing
+    # MCP stdio -> REST routing & Streamable HTTP Host validation
     mcp_stdio_rest_url: str = Field(default="http://127.0.0.1:8000")
+    mcp_allowed_hosts: str = Field(
+        default="127.0.0.1:*,localhost:*",
+        description="Comma-separated allowed Host headers for MCP Streamable HTTP.",
+    )
 
     @field_validator("github_token", "stackexchange_key", mode="before")
     @classmethod
@@ -87,6 +91,11 @@ class Settings(BaseSettings):
     def parsed_api_keys(self) -> list[str]:
         """Return non-empty API keys parsed from the comma-separated setting."""
         return [k.strip() for k in self.api_keys.split(",") if k.strip()]
+
+    @property
+    def parsed_mcp_allowed_hosts(self) -> list[str]:
+        """Return non-empty allowed Host patterns for MCP Streamable HTTP."""
+        return [h.strip() for h in self.mcp_allowed_hosts.split(",") if h.strip()]
 
     @property
     def effective_max_tokens_default(self) -> int:
