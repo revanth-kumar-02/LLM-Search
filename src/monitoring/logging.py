@@ -2,11 +2,16 @@
 
 import logging
 import sys
+from typing import TextIO
 
 import structlog
 
 
-def configure_logging(log_level: str = "INFO", json_logs: bool = True) -> None:
+def configure_logging(
+    log_level: str = "INFO",
+    json_logs: bool = True,
+    stream: TextIO | None = None,
+) -> None:
     """Configure stdlib logging and structlog processors."""
     level = getattr(logging, log_level.upper(), logging.INFO)
 
@@ -43,7 +48,7 @@ def configure_logging(log_level: str = "INFO", json_logs: bool = True) -> None:
         ],
     )
 
-    handler = logging.StreamHandler(sys.stdout)
+    handler = logging.StreamHandler(stream or sys.stdout)
     handler.setFormatter(formatter)
 
     root_logger = logging.getLogger()

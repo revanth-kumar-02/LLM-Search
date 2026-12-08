@@ -1,5 +1,7 @@
 """Search and URL-read REST endpoints under /api/v1."""
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, Query, Request
 
 from src.api.rate_limit import enforce_rate_limit
@@ -67,8 +69,10 @@ async def _run_search(
 )
 async def search_web(
     request: Request,
-    q: str = Query(..., min_length=1, max_length=1000, description="Search query string"),
-    mode: SearchMode = Query(SearchMode.QUICK, description="Search depth: quick or deep"),
+    q: Annotated[str, Query(min_length=1, max_length=1000, description="Search query string")],
+    mode: Annotated[
+        SearchMode, Query(description="Search depth: quick or deep")
+    ] = SearchMode.QUICK,
     max_tokens: int | None = Query(None, ge=1, le=32000, description="Max estimated token budget"),
     max_chars: int | None = Query(None, ge=1, le=128000, description="Max character budget"),
     page: int = Query(1, ge=1, le=50, description="1-based page number"),
@@ -77,7 +81,16 @@ async def search_web(
     engine: SearchEngine = Depends(get_search_engine),  # noqa: B008
 ) -> SearchResponse:
     return await _run_search(
-        request, engine, q, mode, SearchCategory.GENERAL, True, max_tokens, max_chars, page, page_size
+        request,
+        engine,
+        q,
+        mode,
+        SearchCategory.GENERAL,
+        True,
+        max_tokens,
+        max_chars,
+        page,
+        page_size,
     )
 
 
@@ -90,8 +103,10 @@ async def search_web(
 )
 async def search_news(
     request: Request,
-    q: str = Query(..., min_length=1, max_length=1000, description="News query string"),
-    mode: SearchMode = Query(SearchMode.QUICK, description="Search depth: quick or deep"),
+    q: Annotated[str, Query(min_length=1, max_length=1000, description="News query string")],
+    mode: Annotated[
+        SearchMode, Query(description="Search depth: quick or deep")
+    ] = SearchMode.QUICK,
     max_tokens: int | None = Query(None, ge=1, le=32000),
     max_chars: int | None = Query(None, ge=1, le=128000),
     page: int = Query(1, ge=1, le=50),
@@ -113,8 +128,10 @@ async def search_news(
 )
 async def search_code(
     request: Request,
-    q: str = Query(..., min_length=1, max_length=1000, description="Technical/code query"),
-    mode: SearchMode = Query(SearchMode.QUICK, description="Search depth: quick or deep"),
+    q: Annotated[str, Query(min_length=1, max_length=1000, description="Technical/code query")],
+    mode: Annotated[
+        SearchMode, Query(description="Search depth: quick or deep")
+    ] = SearchMode.QUICK,
     max_tokens: int | None = Query(None, ge=1, le=32000),
     max_chars: int | None = Query(None, ge=1, le=128000),
     page: int = Query(1, ge=1, le=50),
@@ -136,8 +153,10 @@ async def search_code(
 )
 async def search_academic(
     request: Request,
-    q: str = Query(..., min_length=1, max_length=1000, description="Academic query string"),
-    mode: SearchMode = Query(SearchMode.QUICK, description="Search depth: quick or deep"),
+    q: Annotated[str, Query(min_length=1, max_length=1000, description="Academic query string")],
+    mode: Annotated[
+        SearchMode, Query(description="Search depth: quick or deep")
+    ] = SearchMode.QUICK,
     max_tokens: int | None = Query(None, ge=1, le=32000),
     max_chars: int | None = Query(None, ge=1, le=128000),
     page: int = Query(1, ge=1, le=50),
@@ -146,7 +165,16 @@ async def search_academic(
     engine: SearchEngine = Depends(get_search_engine),  # noqa: B008
 ) -> SearchResponse:
     return await _run_search(
-        request, engine, q, mode, SearchCategory.ACADEMIC, False, max_tokens, max_chars, page, page_size
+        request,
+        engine,
+        q,
+        mode,
+        SearchCategory.ACADEMIC,
+        False,
+        max_tokens,
+        max_chars,
+        page,
+        page_size,
     )
 
 

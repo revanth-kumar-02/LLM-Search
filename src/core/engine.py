@@ -387,7 +387,9 @@ class SearchEngine:
             if cached_doc is not None:
                 chunks = self.chunker.chunk_document(cached_doc)
                 scored = [(c, 1.0) for c in chunks]
-                packed = self.packer.pack(scored, max_tokens=eff_max_tokens, max_chars=eff_max_chars)
+                packed = self.packer.pack(
+                    scored, max_tokens=eff_max_tokens, max_chars=eff_max_chars
+                )
                 return ReadResponse(
                     request_id=req_id,
                     url=url,

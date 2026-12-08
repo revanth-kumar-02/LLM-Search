@@ -2,6 +2,7 @@
 
 import hashlib
 import secrets
+from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, Security, status
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
@@ -32,8 +33,8 @@ def verify_api_key_constant_time(candidate: str, configured_keys: list[str]) -> 
 
 async def require_api_key(
     request: Request,
-    x_api_key: str | None = Security(_api_key_header),
-    bearer: HTTPAuthorizationCredentials | None = Security(_bearer_scheme),
+    x_api_key: Annotated[str | None, Security(_api_key_header)] = None,
+    bearer: Annotated[HTTPAuthorizationCredentials | None, Security(_bearer_scheme)] = None,
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> str:
     """FastAPI dependency enforcing X-API-Key or Bearer authentication."""

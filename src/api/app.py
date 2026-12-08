@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from src.api.auth import verify_api_key_constant_time
 from src.api.rate_limit import InMemoryRateLimiter
 from src.api.routes.search import router as search_router
 from src.api.routes.system import router as system_router
@@ -21,6 +22,8 @@ from src.core.models import ErrorDetail, ErrorResponse
 from src.extractors.content_extractor import ContentExtractor
 from src.fetcher.safe_fetcher import SafeFetcher
 from src.fetcher.ssrf import SSRFError
+from src.mcp_server.server import create_mcp_server
+from src.mcp_server.tools import EngineToolBackend, SearchToolService
 from src.monitoring.health import ProviderHealthRegistry
 from src.monitoring.logging import configure_logging, get_logger
 from src.providers.arxiv import ArxivProvider
@@ -89,12 +92,30 @@ def create_app(
     cfg = settings or get_settings()
     is_prod = cfg.app_env == "production"
 
+    app_ref: dict[str, FastAPI] = {}
+
+    def _get_mcp_backend() -> EngineToolBackend:
+        current_app = app_ref["app"]
+        return EngineToolBackend(
+            engine=current_app.state.engine,
+            health_registry=getattr(current_app.state, "health_registry", None),
+        )
+
+    mcp_service = SearchToolService(_get_mcp_backend)
+    mcp_server = create_mcp_server(mcp_service)
+    mcp_http_app = mcp_server.streamable_http_app(
+        streamable_http_path="/",
+        json_response=True,
+        stateless_http=True,
+    )
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         configure_logging(log_level=cfg.log_level, json_logs=is_prod)
         app.state.settings = cfg
         app.state.started_at = time.monotonic()
         app.state.rate_limiter = InMemoryRateLimiter(rpm=cfg.rate_limit_rpm)
+        app.state.mcp_server = mcp_server
 
         owned_client: httpx.AsyncClient | None = None
         owned_cache: SQLiteCache | None = None
@@ -147,7 +168,8 @@ def create_app(
 
         logger.info("app_started", env=cfg.app_env)
         try:
-            yield
+            async with mcp_server.session_manager.run():
+                yield
         finally:
             if owned_cache is not None:
                 await owned_cache.close()
@@ -166,6 +188,7 @@ def create_app(
         openapi_url=None if is_prod else "/openapi.json",
         lifespan=lifespan,
     )
+    app_ref["app"] = app
 
     @app.middleware("http")
     async def request_id_middleware(request: Request, call_next):
@@ -175,6 +198,31 @@ def create_app(
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=req_id)
         try:
+            if request.url.path.startswith("/mcp"):
+                configured = cfg.parsed_api_keys
+                auth_header = request.headers.get("Authorization", "")
+                bearer = auth_header[7:].strip() if auth_header.startswith("Bearer ") else None
+                candidate = request.headers.get("X-API-Key") or bearer
+                key_id = verify_api_key_constant_time(candidate or "", configured)
+                if not configured or key_id is None:
+                    return _error_json(
+                        status.HTTP_401_UNAUTHORIZED,
+                        "UNAUTHORIZED",
+                        "Missing or invalid API key",
+                        request_id=req_id,
+                        headers={"WWW-Authenticate": "Bearer", "X-Request-ID": req_id},
+                    )
+                limiter: InMemoryRateLimiter = request.app.state.rate_limiter
+                allowed, retry_after = limiter.check(key_id)
+                if not allowed:
+                    return _error_json(
+                        status.HTTP_429_TOO_MANY_REQUESTS,
+                        "RATE_LIMIT_EXCEEDED",
+                        "Rate limit exceeded",
+                        request_id=req_id,
+                        headers={"Retry-After": str(retry_after), "X-Request-ID": req_id},
+                    )
+
             response = await call_next(request)
             response.headers["X-Request-ID"] = req_id
             return response
@@ -243,4 +291,5 @@ def create_app(
 
     app.include_router(search_router, prefix="/api/v1")
     app.include_router(system_router, prefix="/api/v1")
+    app.mount("/mcp", mcp_http_app)
     return app
