@@ -106,14 +106,17 @@ class ContentExtractor:
     def __init__(
         self,
         max_workers: int = 2,
+        max_queued: int = 2,
         extraction_timeout_s: float = 3.0,
         min_content_chars: int = 50,
         max_input_chars: int = 1_500_000,
     ) -> None:
         self.max_workers = max(1, max_workers)
+        self.max_queued = max(0, max_queued)
         self.extraction_timeout_s = max(0.1, extraction_timeout_s)
         self.min_content_chars = max(1, min_content_chars)
         self.max_input_chars = max(1000, max_input_chars)
+        self._slot_sem = asyncio.Semaphore(self.max_workers + self.max_queued)
         self._executor = ThreadPoolExecutor(
             max_workers=self.max_workers,
             thread_name_prefix="llm-search-extract",
@@ -295,24 +298,42 @@ class ContentExtractor:
         source_provider: str = "",
         fallback_title: str = "",
     ) -> ExtractedDocument:
-        """Extract document asynchronously using the bounded ThreadPoolExecutor."""
+        """Extract document asynchronously with bounded queue capacity and timeout."""
         target_final = final_url or url
-        loop = asyncio.get_running_loop()
         try:
-            return await asyncio.wait_for(
-                loop.run_in_executor(
-                    self._executor,
-                    self._extract_sync,
-                    raw_bytes,
-                    url,
-                    target_final,
-                    content_type,
-                    charset,
-                    source_provider,
-                    fallback_title,
-                ),
-                timeout=self.extraction_timeout_s,
+            await asyncio.wait_for(self._slot_sem.acquire(), timeout=0.05)
+        except TimeoutError:
+            logger.warning("content_extraction_queue_full", url=target_final)
+            return ExtractedDocument(
+                url=url,
+                final_url=target_final,
+                canonical_url=canonicalize_url(target_final),
+                domain=extract_domain(target_final),
+                title=fallback_title or target_final,
+                extraction_status=ExtractionStatus.SNIPPET_FALLBACK,
+                warnings=["extraction_queue_full"],
+                source_provider=source_provider,
+                untrusted_content=True,
             )
+
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(
+            self._executor,
+            self._extract_sync,
+            raw_bytes,
+            url,
+            target_final,
+            content_type,
+            charset,
+            source_provider,
+            fallback_title,
+        )
+        # Hold the semaphore slot until the underlying worker thread actually exits,
+        # preventing timed-out or cancelled awaits from piling up queued jobs.
+        future.add_done_callback(lambda _fut: self._slot_sem.release())
+
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), timeout=self.extraction_timeout_s)
         except TimeoutError:
             logger.warning("content_extraction_timeout", url=target_final)
             return ExtractedDocument(

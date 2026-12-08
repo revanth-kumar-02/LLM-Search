@@ -165,8 +165,10 @@ class ExtractedDocument(BaseModel):
 class RankedChunk(BaseModel):
     """Single ranked passage within a search result item."""
 
+    chunk_id: str = ""
     index: int = Field(ge=0)
     content: str
+    heading_context: str = ""
     token_estimate: int = Field(ge=0)
     char_count: int = Field(ge=0)
     score: float = 0.0
@@ -222,3 +224,43 @@ class ErrorResponse(BaseModel):
     """Consistent API error envelope."""
 
     error: ErrorDetail
+
+
+class ReadResponse(BaseModel):
+    """Structured response for /api/v1/read URL fetch and extraction."""
+
+    request_id: str
+    url: str
+    final_url: str
+    canonical_url: str
+    domain: str
+    title: str = ""
+    author: str | None = None
+    published_at: datetime | None = None
+    description: str | None = None
+    language: str | None = None
+    extraction_status: ExtractionStatus = ExtractionStatus.SNIPPET_FALLBACK
+    untrusted_content: bool = True
+    token_estimate: int = Field(ge=0)
+    char_count: int = Field(ge=0)
+    truncated: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    chunks: list[RankedChunk] = Field(default_factory=list)
+    timings_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class HealthResponse(BaseModel):
+    """Lightweight liveness and local readiness status."""
+
+    status: str
+    liveness: bool
+    readiness: bool
+    cache_ready: bool
+    uptime_s: float
+    version: str = "0.1.0"
+
+
+class ProvidersStatusResponse(BaseModel):
+    """Sanitized provider health, circuit-breaker, and quota status."""
+
+    providers: list[ProviderHealthSnapshot] = Field(default_factory=list)
