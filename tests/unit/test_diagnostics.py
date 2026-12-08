@@ -1,5 +1,6 @@
 """Unit tests for NetworkDiagnostics classifying DNS, IPv4, IPv6, TLS, and timeouts."""
 
+import asyncio
 import socket
 import ssl
 from unittest.mock import AsyncMock, patch
@@ -15,7 +16,8 @@ from src.monitoring.diagnostics import NetworkDiagnostics
 async def test_diagnostics_dns_failure() -> None:
     """DNS resolution failure is classified as DNS_ERROR."""
     diag = NetworkDiagnostics(timeout_s=1.0)
-    with patch("asyncio.AbstractEventLoop.getaddrinfo", side_effect=socket.gaierror("not found")):
+    loop = asyncio.get_running_loop()
+    with patch.object(loop, "getaddrinfo", new=AsyncMock(side_effect=socket.gaierror("not found"))):
         report = await diag.diagnose_target("https://nonexistent.invalid")
     assert report.dns_ok is False
     assert report.error_kind == NetworkErrorKind.DNS_ERROR
@@ -77,8 +79,9 @@ async def test_diagnostics_full_happy_path() -> None:
             ("2606:2800:220:1:248:1893:25c8:1946", 443, 0, 0),
         ),
     ]
+    loop = asyncio.get_running_loop()
     with (
-        patch("asyncio.AbstractEventLoop.getaddrinfo", return_value=addrinfo),
+        patch.object(loop, "getaddrinfo", new=AsyncMock(return_value=addrinfo)),
         patch("asyncio.open_connection", return_value=(AsyncMock(), fake_writer)),
         respx.mock,
     ):

@@ -51,6 +51,9 @@ class NetworkErrorKind(StrEnum):
     HTTP_STATUS = "http_status"
     RATE_LIMITED = "rate_limited"
     CIRCUIT_OPEN = "circuit_open"
+    SSRF_BLOCKED = "ssrf_blocked"
+    RESPONSE_TOO_LARGE = "response_too_large"
+    UNSUPPORTED_MEDIA_TYPE = "unsupported_media_type"
     PARSE_ERROR = "parse_error"
     UNKNOWN = "unknown"
 
@@ -144,14 +147,19 @@ class ExtractedDocument(BaseModel):
     """Cleaned webpage content and metadata."""
 
     url: str
+    final_url: str
     canonical_url: str
     domain: str
     title: str = ""
     markdown_content: str = ""
+    description: str | None = None
+    language: str | None = None
     author: str | None = None
     published_at: datetime | None = None
     extraction_status: ExtractionStatus = ExtractionStatus.SNIPPET_FALLBACK
-    source_provider: str
+    warnings: list[str] = Field(default_factory=list)
+    source_provider: str = ""
+    untrusted_content: bool = True
 
 
 class RankedChunk(BaseModel):

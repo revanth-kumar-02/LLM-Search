@@ -1,5 +1,6 @@
-"""Shared SearchEngine orchestrating planning, routing, aggregation, dedup, and ranking."""
+"""Shared SearchEngine orchestrating planning, routing, aggregation, fetch, and extraction."""
 
+import asyncio
 import math
 import time
 import uuid
@@ -8,6 +9,7 @@ from src.config.settings import Settings, get_settings
 from src.core.aggregator import SearchAggregator
 from src.core.deduplicator import deduplicate_results
 from src.core.models import (
+    AggregatedResult,
     ExtractionStatus,
     RankedChunk,
     SearchMode,
@@ -18,6 +20,8 @@ from src.core.models import (
 from src.core.query_planner import QueryPlanner
 from src.core.ranker import AggregationRanker, paginate_results
 from src.core.router import ProviderRouter
+from src.extractors.content_extractor import ContentExtractor
+from src.fetcher.safe_fetcher import SafeFetcher
 from src.monitoring.logging import get_logger
 from src.providers.base import BaseSearchProvider
 
@@ -35,6 +39,8 @@ class SearchEngine:
         router: ProviderRouter | None = None,
         aggregator: SearchAggregator | None = None,
         ranker: AggregationRanker | None = None,
+        fetcher: SafeFetcher | None = None,
+        extractor: ContentExtractor | None = None,
     ) -> None:
         self.providers = providers
         self.settings = settings or get_settings()
@@ -45,11 +51,96 @@ class SearchEngine:
             global_timeout_s=self.settings.provider_timeout_s * 2.0,
         )
         self.ranker = ranker or AggregationRanker()
+        self.fetcher = fetcher
+        self.extractor = extractor or (
+            ContentExtractor(max_workers=self.settings.extraction_workers)
+            if fetcher is not None
+            else None
+        )
 
     def _estimate_tokens(self, text: str) -> int:
         if not text:
             return 0
         return math.ceil(len(text) / self.settings.chars_per_token_estimate)
+
+    async def _fetch_and_extract_one(self, res: AggregatedResult) -> SearchResultItem:
+        assert self.fetcher is not None
+        assert self.extractor is not None
+
+        fetch_res = await self.fetcher.fetch(res.url)
+        if not fetch_res.success:
+            return self._snippet_fallback_item(res)
+
+        doc = await self.extractor.extract(
+            raw_bytes=fetch_res.body,
+            url=res.url,
+            final_url=fetch_res.final_url,
+            content_type=fetch_res.content_type,
+            charset=fetch_res.charset,
+            source_provider=res.source_provider,
+            fallback_title=res.title,
+        )
+        content = (
+            doc.markdown_content
+            if doc.extraction_status == ExtractionStatus.EXTRACTED and doc.markdown_content
+            else res.snippet
+        )
+        status = (
+            ExtractionStatus.EXTRACTED
+            if doc.extraction_status == ExtractionStatus.EXTRACTED and doc.markdown_content
+            else ExtractionStatus.SNIPPET_FALLBACK
+        )
+        chunks: list[RankedChunk] = []
+        if content:
+            chunks.append(
+                RankedChunk(
+                    index=0,
+                    content=content,
+                    token_estimate=self._estimate_tokens(content),
+                    char_count=len(content),
+                    score=res.relevance_score,
+                )
+            )
+        return SearchResultItem(
+            title=doc.title or res.title,
+            url=res.url,
+            canonical_url=doc.canonical_url or res.canonical_url,
+            domain=doc.domain or res.domain,
+            source_provider=res.source_provider,
+            contributing_providers=res.contributing_providers,
+            author=doc.author,
+            published_at=doc.published_at or res.published_at,
+            relevance_score=res.relevance_score,
+            extraction_status=status,
+            untrusted_content=True,
+            chunks=chunks,
+        )
+
+    def _snippet_fallback_item(self, res: AggregatedResult) -> SearchResultItem:
+        chunks: list[RankedChunk] = []
+        if res.snippet:
+            chunks.append(
+                RankedChunk(
+                    index=0,
+                    content=res.snippet,
+                    token_estimate=self._estimate_tokens(res.snippet),
+                    char_count=len(res.snippet),
+                    score=res.relevance_score,
+                )
+            )
+        return SearchResultItem(
+            title=res.title,
+            url=res.url,
+            canonical_url=res.canonical_url,
+            domain=res.domain,
+            source_provider=res.source_provider,
+            contributing_providers=res.contributing_providers,
+            published_at=res.published_at,
+            relevance_score=res.relevance_score,
+            extraction_status=ExtractionStatus.SNIPPET_FALLBACK,
+            untrusted_content=True,
+            chunks=chunks,
+        )
 
     async def search(
         self,
@@ -102,42 +193,26 @@ class SearchEngine:
         paged = paginate_results(ranked, page=request.page, page_size=request.page_size)
         rank_ms = round((time.perf_counter() - t_rank_start) * 1000, 2)
 
-        # 5. Build SearchResultItems (snippet-level in Phase 3; Phase 4 adds full extraction)
-        items: list[SearchResultItem] = []
-        total_tokens = 0
-        total_chars = 0
-        for res in paged:
-            chunks: list[RankedChunk] = []
-            if res.snippet:
-                tok = self._estimate_tokens(res.snippet)
-                ch = len(res.snippet)
-                chunks.append(
-                    RankedChunk(
-                        index=0,
-                        content=res.snippet,
-                        token_estimate=tok,
-                        char_count=ch,
-                        score=res.relevance_score,
-                    )
-                )
-                total_tokens += tok
-                total_chars += ch
-
-            items.append(
-                SearchResultItem(
-                    title=res.title,
-                    url=res.url,
-                    canonical_url=res.canonical_url,
-                    domain=res.domain,
-                    source_provider=res.source_provider,
-                    contributing_providers=res.contributing_providers,
-                    published_at=res.published_at,
-                    relevance_score=res.relevance_score,
-                    extraction_status=ExtractionStatus.SNIPPET_FALLBACK,
-                    untrusted_content=True,
-                    chunks=chunks,
-                )
+        # 5. Fetch & Extract (when SafeFetcher is configured), else snippet fallback
+        t_fetch_start = time.perf_counter()
+        if self.fetcher is not None and self.extractor is not None and paged:
+            max_fetches = (
+                self.settings.quick_max_fetches
+                if request.mode == SearchMode.QUICK
+                else self.settings.deep_max_fetches
             )
+            to_fetch = paged[:max_fetches]
+            remainder = paged[max_fetches:]
+            fetched_items = list(
+                await asyncio.gather(*(self._fetch_and_extract_one(r) for r in to_fetch))
+            )
+            items = fetched_items + [self._snippet_fallback_item(r) for r in remainder]
+        else:
+            items = [self._snippet_fallback_item(res) for res in paged]
+        fetch_extract_ms = round((time.perf_counter() - t_fetch_start) * 1000, 2)
+
+        total_tokens = sum(c.token_estimate for item in items for c in item.chunks)
+        total_chars = sum(c.char_count for item in items for c in item.chunks)
 
         total_ms = round((time.perf_counter() - t_start) * 1000, 2)
         logger.info(
@@ -170,6 +245,7 @@ class SearchEngine:
                 "plan": plan_ms,
                 "discover": discover_ms,
                 "rank": rank_ms,
+                "fetch_extract": fetch_extract_ms,
                 "total": total_ms,
             },
         )
