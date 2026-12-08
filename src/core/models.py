@@ -123,6 +123,23 @@ class ProviderHealthSnapshot(BaseModel):
     quota: QuotaInfo | None = None
 
 
+class AggregatedResult(BaseModel):
+    """Deduplicated discovery result before content extraction and final packing."""
+
+    title: str
+    url: str
+    canonical_url: str
+    domain: str
+    snippet: str = ""
+    published_at: datetime | None = None
+    source_provider: str
+    contributing_providers: list[str] = Field(default_factory=list)
+    provider_ranks: dict[str, int] = Field(default_factory=dict)
+    raw_scores: dict[str, float] = Field(default_factory=dict)
+    relevance_score: float = 0.0
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class ExtractedDocument(BaseModel):
     """Cleaned webpage content and metadata."""
 
@@ -155,6 +172,7 @@ class SearchResultItem(BaseModel):
     canonical_url: str
     domain: str
     source_provider: str
+    contributing_providers: list[str] = Field(default_factory=list)
     author: str | None = None
     published_at: datetime | None = None
     relevance_score: float = 0.0

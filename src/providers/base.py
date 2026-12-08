@@ -55,6 +55,13 @@ class CircuitBreaker:
         """Current consecutive failure count."""
         return self._consecutive_failures
 
+    @property
+    def is_cooling_down(self) -> bool:
+        """True when OPEN and recovery_timeout_s has not yet elapsed."""
+        if self._state != CircuitState.OPEN or self._opened_at is None:
+            return False
+        return (time.monotonic() - self._opened_at) < self.recovery_timeout_s
+
     async def allow_request(self) -> bool:
         """Return True if a request is permitted; enforces single HALF_OPEN probe."""
         async with self._lock:
@@ -145,6 +152,17 @@ def _is_retryable(kind: NetworkErrorKind, exc: Exception) -> bool:
     if kind == NetworkErrorKind.HTTP_STATUS and isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code >= 500
     return False
+
+
+def _parse_retry_after_s(exc: Exception) -> float | None:
+    if isinstance(exc, httpx.HTTPStatusError):
+        raw = exc.response.headers.get("Retry-After")
+        if raw:
+            try:
+                return max(0.0, float(raw.strip()))
+            except ValueError:
+                return None
+    return None
 
 
 class BaseSearchProvider(ABC):
@@ -254,7 +272,13 @@ class BaseSearchProvider(ABC):
                 if not should_retry:
                     break
 
-                delay = self.backoff_base_s * (2**attempt) + random.uniform(0.0, 0.1)  # noqa: S311
+                retry_after = _parse_retry_after_s(exc)
+                if retry_after is not None:
+                    if retry_after > self.timeout_s:
+                        break
+                    delay = retry_after
+                else:
+                    delay = self.backoff_base_s * (2**attempt) + random.uniform(0.0, 0.1)  # noqa: S311
                 await asyncio.sleep(delay)
 
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
