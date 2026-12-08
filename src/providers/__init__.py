@@ -1,0 +1,1 @@
+"""Search discovery provider adapters."""
