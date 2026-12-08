@@ -124,6 +124,7 @@ class SafeFetcher:
             write=read_timeout_s,
             pool=read_timeout_s,
         )
+        self._client: httpx.AsyncClient | None = None
 
     async def _resolve_and_pin(
         self,
@@ -142,23 +143,33 @@ class SafeFetcher:
                 return ip
         return valid_ips[0]
 
-    def _build_client(self) -> httpx.AsyncClient:
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is not None and not self._client.is_closed:
+            return self._client
         verify: ssl.SSLContext | bool = (
             self._ssl_context if self._ssl_context is not None else True
         )
         if self._transport is not None:
-            return httpx.AsyncClient(
+            self._client = httpx.AsyncClient(
                 transport=self._transport,
                 timeout=self._timeout,
                 limits=self._limits,
                 follow_redirects=False,
             )
-        return httpx.AsyncClient(
-            verify=verify,
-            timeout=self._timeout,
-            limits=self._limits,
-            follow_redirects=False,
-        )
+        else:
+            self._client = httpx.AsyncClient(
+                verify=verify,
+                timeout=self._timeout,
+                limits=self._limits,
+                follow_redirects=False,
+            )
+        return self._client
+
+    async def close(self) -> None:
+        """Close the pooled HTTPX client cleanly."""
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
 
     async def fetch(self, url: str) -> SafeFetchResult:
         """Validate, DNS-pin, follow validated redirects, and stream response safely."""
@@ -169,9 +180,9 @@ class SafeFetcher:
         current_url = start_url
         redirect_count = 0
         last_pinned_ip: str | None = None
+        client = self._get_client()
 
-        async with self._build_client() as client:
-            while True:
+        while True:
                 try:
                     validated = self._url_validator(current_url)
                 except SSRFError as exc:

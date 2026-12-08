@@ -58,8 +58,12 @@ def _check_ip_obj(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
 
 
 def validate_url(url: str) -> ValidatedURL:
-    """Validate URL scheme, hostname, port, and literal IP if present."""
-    parts = urlsplit(url.strip())
+    """Validate URL scheme, hostname, port, and literal/alternative IP if present."""
+    raw = url.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch in {"\\", " ", "\t"} for ch in raw):
+        raise SSRFError("URL contains prohibited control or whitespace characters")
+
+    parts = urlsplit(raw)
     scheme = parts.scheme.lower()
     if scheme not in {"http", "https"}:
         raise SSRFError(f"Unsupported URL scheme: {scheme or 'empty'}")
@@ -83,11 +87,19 @@ def validate_url(url: str) -> ValidatedURL:
     if not (1 <= port <= 65535):
         raise SSRFError("Invalid URL port")
 
-    # If hostname is an IP literal, validate it immediately.
+    # Reject standard IP literals in prohibited ranges AND alternative IPv4 forms
+    # (decimal integer e.g. 2130706433, hex e.g. 0x7f000001, octal/short e.g. 127.1).
     try:
         ipaddress.ip_address(hostname)
     except ValueError:
-        pass
+        try:
+            packed = socket.inet_aton(hostname)
+        except OSError:
+            pass
+        else:
+            canonical_v4 = socket.inet_ntoa(packed)
+            validate_ip_address(canonical_v4)
+            raise SSRFError("Non-canonical IPv4 host representation is not permitted") from None
     else:
         validate_ip_address(hostname)
 
@@ -96,7 +108,7 @@ def validate_url(url: str) -> ValidatedURL:
     host_header = host_fmt if port == default_port else f"{host_fmt}:{port}"
 
     return ValidatedURL(
-        url=url.strip(),
+        url=raw,
         scheme=scheme,
         hostname=hostname,
         port=port,

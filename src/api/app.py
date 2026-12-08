@@ -120,6 +120,7 @@ def create_app(
         owned_client: httpx.AsyncClient | None = None
         owned_cache: SQLiteCache | None = None
         owned_extractor: ContentExtractor | None = None
+        owned_fetcher: SafeFetcher | None = None
 
         if engine is not None:
             app.state.engine = engine
@@ -147,7 +148,7 @@ def create_app(
             await owned_cache.initialize()
             owned_cache.start_cleanup_loop()
 
-            fetcher = SafeFetcher(
+            owned_fetcher = SafeFetcher(
                 connect_timeout_s=cfg.fetch_connect_timeout_s,
                 read_timeout_s=cfg.fetch_read_timeout_s,
                 max_response_bytes=cfg.max_response_bytes,
@@ -161,7 +162,7 @@ def create_app(
             app.state.engine = SearchEngine(
                 providers=providers,
                 settings=cfg,
-                fetcher=fetcher,
+                fetcher=owned_fetcher,
                 extractor=owned_extractor,
                 cache=owned_cache,
             )
@@ -173,6 +174,8 @@ def create_app(
         finally:
             if owned_cache is not None:
                 await owned_cache.close()
+            if owned_fetcher is not None:
+                await owned_fetcher.close()
             if owned_extractor is not None:
                 owned_extractor.shutdown()
             if owned_client is not None:

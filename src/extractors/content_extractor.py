@@ -16,7 +16,10 @@ logger = get_logger(__name__)
 
 _SUPPORTED_MIME_TYPES = frozenset({"text/html", "application/xhtml+xml", "text/plain"})
 _BOILERPLATE_TAGS = ("script", "style", "noscript", "iframe", "svg", "nav", "footer", "aside")
-_HIDDEN_STYLE_RE = re.compile(r"(display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE)
+_HIDDEN_STYLE_RE = re.compile(
+    r"(display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)|font-size\s*:\s*0(?:px|em|rem|%)?\s*(?:;|$))",
+    re.IGNORECASE,
+)
 _COOKIE_ATTR_RE = re.compile(r"(cookie[-_]?banner|cookie[-_]?consent|gdpr[-_]?banner)", re.I)
 
 
